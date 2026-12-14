@@ -6,6 +6,9 @@ import { motion, AnimatePresence } from "framer-motion";
 export interface DropdownOption {
   value: string;
   label: string;
+  depth?: number;
+  isGroup?: boolean;
+  badge?: string;
 }
 
 interface RoundedDropdownProps {
@@ -77,46 +80,91 @@ export function RoundedDropdown({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 6, scale: 0.98 }}
             transition={{ duration: 0.15 }}
-            className={`absolute left-0 right-0 mt-2 rounded-2xl border shadow-2xl z-50 p-1.5 max-h-60 overflow-y-auto no-scrollbar ${
+            className={`absolute left-0 min-w-full w-max max-w-[min(90vw,380px)] mt-2 rounded-2xl border shadow-2xl z-50 p-1.5 max-h-72 overflow-y-auto no-scrollbar ${
               isDark
                 ? "bg-[#1a1320] border-white/15"
                 : "bg-surface border-border"
             }`}
             role="listbox"
           >
-            {options.map((option) => {
+            {options.map((option, idx) => {
               const isSelected = option.value === value;
+              const isNested = (option.depth ?? 0) > 0;
               return (
                 <button
-                  key={option.value}
+                  key={`${option.value}-${idx}`}
                   type="button"
                   onClick={() => {
                     onChange(option.value);
                     setIsOpen(false);
                   }}
-                  className={`w-full px-3.5 py-2 rounded-xl text-left text-xs font-semibold transition-colors flex items-center justify-between cursor-pointer my-0.5 ${
+                  title={option.label}
+                  className={`w-full py-2 rounded-xl text-left text-xs transition-colors flex items-center justify-between gap-2 cursor-pointer my-0.5 ${
+                    isNested ? "pl-3 pr-3" : "px-3.5"
+                  } ${
+                    option.isGroup && idx > 1
+                      ? isDark
+                        ? "mt-1.5 pt-2 border-t border-white/10 rounded-t-none"
+                        : "mt-1.5 pt-2 border-t border-border/70 rounded-t-none"
+                      : ""
+                  } ${
+                    option.isGroup ? "font-bold" : isNested ? "font-medium text-[11px]" : "font-semibold"
+                  } ${
                     isSelected
                       ? isDark
                         ? "bg-primary text-white shadow-xs"
                         : "bg-secondary text-white shadow-xs"
                       : isDark
-                      ? "text-white/85 hover:bg-white/[0.06]"
+                      ? isNested
+                        ? "text-white/75 hover:bg-white/[0.06]"
+                        : "text-white/90 hover:bg-white/[0.06]"
+                      : isNested
+                      ? "text-foreground/80 hover:bg-background"
                       : "text-foreground hover:bg-background"
                   }`}
                   role="option"
                   aria-selected={isSelected}
                 >
-                  <span className="truncate">{option.label}</span>
-                  {isSelected && (
-                    <svg
-                      className="w-3.5 h-3.5 text-white shrink-0 ml-2"
-                      fill="none"
-                      viewBox="0 0 24 24"
-                      stroke="currentColor"
-                    >
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
-                    </svg>
-                  )}
+                  <span className="flex items-center gap-2 min-w-0 flex-1">
+                    {isNested && (
+                      <span
+                        aria-hidden="true"
+                        className={`shrink-0 ml-2 w-2.5 h-3 border-l-[1.5px] border-b-[1.5px] rounded-bl-sm -mt-1 ${
+                          isSelected
+                            ? "border-white/70"
+                            : isDark
+                            ? "border-white/25"
+                            : "border-border"
+                        }`}
+                      />
+                    )}
+                    <span className="truncate">{option.label}</span>
+                  </span>
+                  <span className="flex items-center gap-1.5 shrink-0">
+                    {option.badge && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                          isSelected
+                            ? "bg-white/20 text-white"
+                            : isDark
+                            ? "bg-white/10 text-white/75"
+                            : "bg-primary/10 text-primary"
+                        }`}
+                      >
+                        {option.badge}
+                      </span>
+                    )}
+                    {isSelected && (
+                      <svg
+                        className="w-3.5 h-3.5 text-white shrink-0"
+                        fill="none"
+                        viewBox="0 0 24 24"
+                        stroke="currentColor"
+                      >
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
+                      </svg>
+                    )}
+                  </span>
                 </button>
               );
             })}

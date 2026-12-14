@@ -4,6 +4,12 @@ import * as React from "react";
 import { BookOpen, Clock, Award, FileText, ArrowUpRight } from "lucide-react";
 import { CatLoader } from "@/components/ui/CatLoader";
 
+interface SubjectUnitItem {
+  unitCode: string;
+  label: string;
+  papersCount: number;
+}
+
 interface SupportedSubject {
   id: string;
   code: string;
@@ -14,12 +20,13 @@ interface SupportedSubject {
   durationMinutes: number;
   description: string;
   papersCount: number;
+  units?: SubjectUnitItem[];
 }
 
 interface SupportedSubjectsViewProps {
   isDark: boolean;
   searchQuery: string;
-  onSelectGrade: () => void;
+  onSelectGrade: (subjectCode: string, unitCode?: string) => void;
 }
 
 export function SupportedSubjectsView({
@@ -146,7 +153,31 @@ export function SupportedSubjectsView({
               </p>
             </div>
 
-            {sub.description && (
+            {sub.units && sub.units.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {sub.units.map((u) => (
+                  <button
+                    key={u.unitCode}
+                    type="button"
+                    onClick={() => onSelectGrade(sub.code, u.unitCode)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                      isDark
+                        ? "border-white/15 bg-white/[0.05] text-white hover:border-primary hover:text-primary"
+                        : "border-border bg-background text-foreground hover:border-primary hover:text-primary"
+                    }`}
+                  >
+                    <span>{u.label}</span>
+                    {u.label !== u.unitCode && (
+                      <span className="font-mono text-[10px] opacity-60">{u.unitCode}</span>
+                    )}
+                    <span className="opacity-50">({u.papersCount})</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {sub.description &&
+              !sub.description.toLowerCase().includes(sub.name.toLowerCase()) && (
               <p
                 className={`text-xs leading-relaxed line-clamp-3 ${
                   isDark ? "text-white/65" : "text-muted"
@@ -177,18 +208,41 @@ export function SupportedSubjectsView({
               </span>
             </div>
 
-            <button
-              type="button"
-              onClick={onSelectGrade}
-              className={`w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                isDark
-                  ? "bg-white/[0.07] hover:bg-primary text-white"
-                  : "bg-background hover:bg-secondary hover:text-white border border-border text-foreground"
-              }`}
-            >
-              <span>Grade {sub.code} Script</span>
-              <ArrowUpRight className="w-3.5 h-3.5" />
-            </button>
+            {sub.units && sub.units.length > 0 ? (
+              <div className="flex flex-col gap-2">
+                {sub.units.map((u) => (
+                  <button
+                    key={u.unitCode}
+                    type="button"
+                    onClick={() => onSelectGrade(sub.code, u.unitCode)}
+                    className={`w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                      isDark
+                        ? "bg-white/[0.07] hover:bg-primary text-white"
+                        : "bg-background hover:bg-secondary hover:text-white border border-border text-foreground"
+                    }`}
+                  >
+                    <span>
+                      Grade {u.label}
+                      {u.label !== u.unitCode ? ` (${u.unitCode})` : ""}
+                    </span>
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onSelectGrade(sub.code)}
+                className={`w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                  isDark
+                    ? "bg-white/[0.07] hover:bg-primary text-white"
+                    : "bg-background hover:bg-secondary hover:text-white border border-border text-foreground"
+                }`}
+              >
+                <span>Grade {sub.code} Script</span>
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
       ))}

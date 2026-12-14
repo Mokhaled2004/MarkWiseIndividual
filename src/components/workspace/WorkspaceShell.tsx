@@ -19,7 +19,7 @@ import {
   LogOut,
   Menu,
   X,
-  Sparkles,
+  Coins,
   Award,
   TrendingUp,
   UploadCloud,
@@ -30,10 +30,12 @@ import {
   FileEdit,
 } from "lucide-react";
 import { CatLoader } from "@/components/ui/CatLoader";
+import { MarkWiseBotAvatar } from "@/components/ui/MarkWiseBotAvatar";
 import { AnimatedThemeToggler } from "@/components/ui/AnimatedThemeToggler";
 import { SupportedSubjectsView } from "./SupportedSubjectsView";
 import { GradePaperView, GradedSubmission } from "./GradePaperView";
 import { MyReportsView } from "./MyReportsView";
+import { MistakeBankView } from "./MistakeBankView";
 
 interface MainUser {
   id: string;
@@ -101,12 +103,22 @@ export function WorkspaceShell() {
   const [user, setUser] = React.useState<MainUser | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [activeTab, setActiveTab] = React.useState<WorkspaceTab>("overview");
+  const [gradeFilter, setGradeFilter] = React.useState<{
+    subjectCode?: string;
+    unitCode?: string;
+    key: number;
+  }>({ key: 0 });
   const [collapsed, setCollapsed] = React.useState(false);
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [theme, setTheme] = React.useState<"dark" | "light">("dark");
   const [searchQuery, setSearchQuery] = React.useState("");
   const [submissions, setSubmissions] = React.useState<GradedSubmission[]>([]);
   const [credits, setCredits] = React.useState<number>(5);
+  const [agentActive, setAgentActive] = React.useState(false);
+  const [hasGradedResult, setHasGradedResult] = React.useState(false);
+  const [resetResultTick, setResetResultTick] = React.useState(0);
+  const [botMenuOpen, setBotMenuOpen] = React.useState(false);
+  const [botHovered, setBotHovered] = React.useState(false);
   const [gradingMode, setGradingMode] = React.useState<"paper" | "classified" | "blank">("paper");
 
   const isDark = theme === "dark";
@@ -532,11 +544,20 @@ export function WorkspaceShell() {
                   </button>
                 </div>
               )}
+              {activeTab === "grade" && hasGradedResult && (
+                <button
+                  type="button"
+                  onClick={() => setResetResultTick((t) => t + 1)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#26192e] hover:bg-[#3a2846] text-white text-[11px] font-bold shadow-xs transition-all cursor-pointer shrink-0"
+                >
+                  <span>+ Grade Another</span>
+                </button>
+              )}
             </div>
 
             <div className="order-2 md:order-3 flex items-center gap-2 sm:gap-3 shrink-0">
               <div className="hidden xl:inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border border-primary/30 bg-primary/10 text-primary text-xs font-bold">
-                <Sparkles className="w-3.5 h-3.5" />
+                <Coins className="w-3.5 h-3.5" />
                 <span>{credits} Credits Left</span>
               </div>
 
@@ -816,10 +837,16 @@ export function WorkspaceShell() {
                 mode={gradingMode}
                 searchQuery={searchQuery}
                 credits={credits}
+                initialSubjectCode={gradeFilter.subjectCode}
+                initialUnitCode={gradeFilter.unitCode}
+                filterKey={gradeFilter.key}
                 onGraded={(newSub, remainingCredits) => {
                   setSubmissions((prev) => [newSub, ...prev]);
                   setCredits(remainingCredits);
                 }}
+                onAgentActiveChange={setAgentActive}
+                onResultStateChange={setHasGradedResult}
+                resetResultSignal={resetResultTick}
               />
             ) : activeTab === "reports" ? (
               <MyReportsView
@@ -832,7 +859,16 @@ export function WorkspaceShell() {
               <SupportedSubjectsView
                 isDark={isDark}
                 searchQuery={searchQuery}
-                onSelectGrade={() => setActiveTab("grade")}
+                onSelectGrade={(subjectCode, unitCode) => {
+                  setGradeFilter({ subjectCode, unitCode, key: Date.now() });
+                  setActiveTab("grade");
+                }}
+              />
+            ) : activeTab === "mistakes" ? (
+              <MistakeBankView
+                isDark={isDark}
+                searchQuery={searchQuery}
+                onStartGrading={() => setActiveTab("grade")}
               />
             ) : (
               /* Step 2/3 Preview Placeholder for other tabs */
@@ -877,6 +913,110 @@ export function WorkspaceShell() {
           </main>
         </div>
       </div>
+      {/* Floating Bot Assistant with interactive Quick Actions menu */}
+      {!agentActive && (
+        <div
+          className="fixed bottom-5 right-5 z-40 flex flex-col items-end gap-2.5"
+          onMouseEnter={() => setBotHovered(true)}
+          onMouseLeave={() => {
+            setBotHovered(false);
+            setBotMenuOpen(false);
+          }}
+        >
+          {(botMenuOpen || botHovered) && (
+            <div
+              className={`w-60 rounded-2xl border p-2 shadow-2xl backdrop-blur-md space-y-1 transition-all ${
+                isDark
+                  ? "border-white/15 bg-[#1e1625]/95 text-white"
+                  : "border-[#26192e]/12 bg-white/95 text-[#26192e]"
+              }`}
+            >
+              <p className={`px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider ${isDark ? "text-white/45" : "text-[#26192e]/45"}`}>
+                Quick Actions
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab("grade");
+                  setBotMenuOpen(false);
+                  setBotHovered(false);
+                }}
+                className={`w-full text-left px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                  isDark ? "hover:bg-white/10" : "hover:bg-[#ff8c12]/10"
+                }`}
+              >
+                Grade Another Paper
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab("mistakes");
+                  setBotMenuOpen(false);
+                  setBotHovered(false);
+                }}
+                className={`w-full text-left px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                  isDark ? "hover:bg-white/10" : "hover:bg-[#ff8c12]/10"
+                }`}
+              >
+                Open Mistake Bank
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab("reports");
+                  setBotMenuOpen(false);
+                  setBotHovered(false);
+                }}
+                className={`w-full text-left px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                  isDark ? "hover:bg-white/10" : "hover:bg-[#ff8c12]/10"
+                }`}
+              >
+                View My Reports
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab("papers");
+                  setBotMenuOpen(false);
+                  setBotHovered(false);
+                }}
+                className={`w-full text-left px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                  isDark ? "hover:bg-white/10" : "hover:bg-[#ff8c12]/10"
+                }`}
+              >
+                Browse Past Papers
+              </button>
+            </div>
+          )}
+
+          <motion.button
+            type="button"
+            onClick={() => setBotMenuOpen((o) => !o)}
+            animate={
+              botHovered || botMenuOpen
+                ? {
+                    rotate: [0, -10, 10, -8, 8, -4, 4, 0],
+                    y: [0, -8, 0, -6, 0, -4, 0],
+                    scale: [1, 1.07, 1.02, 1.06, 1.02, 1],
+                  }
+                : { rotate: 0, y: 0, scale: 1 }
+            }
+            transition={
+              botHovered || botMenuOpen
+                ? { duration: 0.9, repeat: Infinity, ease: "easeInOut" }
+                : { duration: 0.25 }
+            }
+            className="drop-shadow-lg cursor-pointer"
+            aria-label="MarkWise Assistant Quick Actions"
+          >
+            <MarkWiseBotAvatar
+              state="idle"
+              mood="happy"
+              size={84}
+            />
+          </motion.button>
+        </div>
+      )}
     </div>
   );
 }

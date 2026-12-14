@@ -40,6 +40,7 @@ export async function ensureMainUsersTable(): Promise<void> {
     await sql`ALTER TABLE main_users ADD COLUMN IF NOT EXISTS provider_account_id VARCHAR(255);`;
     await sql`ALTER TABLE main_users ADD COLUMN IF NOT EXISTS avatar_url VARCHAR(500);`;
     await sql`ALTER TABLE main_users ADD COLUMN IF NOT EXISTS credits INTEGER NOT NULL DEFAULT 5;`;
+    await sql`ALTER TABLE main_users ADD COLUMN IF NOT EXISTS target_grade VARCHAR(10);`;
 
     await sql`
       CREATE TABLE IF NOT EXISTS main_submissions (
@@ -55,6 +56,87 @@ export async function ensureMainUsersTable(): Promise<void> {
         created_at TIMESTAMP NOT NULL DEFAULT NOW()
       );
     `;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS individual_submissions (
+        id VARCHAR(100) PRIMARY KEY,
+        user_id VARCHAR(100) NOT NULL,
+        mode VARCHAR(30) NOT NULL DEFAULT 'pastpaper',
+        subject_code VARCHAR(50) NOT NULL,
+        paper_id VARCHAR(150) NOT NULL,
+        paper_title VARCHAR(255) NOT NULL,
+        file_key VARCHAR(500),
+        total_marks_awarded INTEGER NOT NULL DEFAULT 0,
+        total_marks_available INTEGER NOT NULL DEFAULT 75,
+        percentage VARCHAR(20) NOT NULL DEFAULT '0%',
+        grade VARCHAR(20) NOT NULL DEFAULT 'U',
+        grade_boundaries_used BOOLEAN NOT NULL DEFAULT FALSE,
+        report_data JSONB,
+        status VARCHAR(30) NOT NULL DEFAULT 'PENDING',
+        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+      );
+    `;
+    await sql`CREATE INDEX IF NOT EXISTS idx_ind_sub_user ON individual_submissions (user_id, created_at DESC);`;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS mistake_bank_items (
+        id VARCHAR(100) PRIMARY KEY,
+        user_id VARCHAR(100) NOT NULL,
+        submission_id VARCHAR(100) NOT NULL,
+        subject_code VARCHAR(50) NOT NULL,
+        paper_id VARCHAR(150) NOT NULL,
+        question_number INTEGER NOT NULL,
+        part_label VARCHAR(30) NOT NULL,
+        chapter_title VARCHAR(200),
+        error_type VARCHAR(30) NOT NULL DEFAULT 'procedure',
+        marks_lost INTEGER NOT NULL DEFAULT 1,
+        resolved BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+      );
+    `;
+    await sql`CREATE INDEX IF NOT EXISTS idx_mistake_user ON mistake_bank_items (user_id, resolved, subject_code);`;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS credit_transactions (
+        id VARCHAR(100) PRIMARY KEY,
+        user_id VARCHAR(100) NOT NULL,
+        delta INTEGER NOT NULL,
+        reason VARCHAR(50) NOT NULL,
+        reference_id VARCHAR(150),
+        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+      );
+    `;
+    await sql`CREATE INDEX IF NOT EXISTS idx_credit_tx_user ON credit_transactions (user_id, created_at DESC);`;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS api_keys (
+        id VARCHAR(100) PRIMARY KEY,
+        user_id VARCHAR(100) NOT NULL,
+        name VARCHAR(120) NOT NULL,
+        key_prefix VARCHAR(24) NOT NULL,
+        key_hash VARCHAR(128) NOT NULL UNIQUE,
+        scopes JSONB NOT NULL DEFAULT '["grade:write","papers:read"]'::jsonb,
+        rate_limit_rpm INTEGER NOT NULL DEFAULT 30,
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        last_used_at TIMESTAMP,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+      );
+    `;
+
+    await sql`
+      CREATE TABLE IF NOT EXISTS api_usage_logs (
+        id VARCHAR(100) PRIMARY KEY,
+        api_key_id VARCHAR(100) NOT NULL,
+        user_id VARCHAR(100) NOT NULL,
+        endpoint VARCHAR(150) NOT NULL,
+        paper_id VARCHAR(150),
+        status_code INTEGER NOT NULL,
+        credits_used INTEGER NOT NULL DEFAULT 0,
+        latency_ms INTEGER NOT NULL DEFAULT 0,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+      );
+    `;
+    await sql`CREATE INDEX IF NOT EXISTS idx_api_usage_key ON api_usage_logs (api_key_id, created_at DESC);`;
   });
   tableEnsured = true;
 }

@@ -37,3 +37,13 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# local individual runtime mirror (bucket holds production files)
+/individual_runtime/*
+!/individual_runtime/.gitkeep
+!/individual_runtime/users/
+/individual_runtime/users/*
+!/individual_runtime/users/.gitkeep
+!/individual_runtime/api_clients/
+/individual_runtime/api_clients/*
+!/individual_runtime/api_clients/.gitkeep

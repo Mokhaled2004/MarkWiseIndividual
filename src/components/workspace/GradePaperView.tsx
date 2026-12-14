@@ -8,35 +8,45 @@ import {
   ArrowUpRight,
   Download,
   AlertCircle,
-  Sparkles,
+  Coins,
   Trash2,
   Layers,
   Clock,
   Award,
   Wand2,
-  Filter,
+  ChevronDown,
+  ChevronRight,
   FileEdit,
   X,
 } from "lucide-react";
 import { CatLoader } from "@/components/ui/CatLoader";
 import { RoundedDropdown } from "@/components/ui/RoundedDropdown";
 import { GradingAgentProgress, GradingAgentRun } from "./GradingAgentProgress";
+import { WorkedSolutionsModal } from "./WorkedSolutionsModal";
+import { GradeBoundariesViewModal } from "./GradeBoundariesViewModal";
+import { S1AnalyticsCharts } from "./S1AnalyticsCharts";
+import { ChapterPracticeModal } from "./ChapterPracticeModal";
+import { annotateMarkedPaperPdf } from "@/lib/marked-paper";
+import { DEFAULT_STAMP_CONFIG } from "@/lib/stamper";
 
 export interface WorkspacePaper {
   id: string;
   board: string;
   qualification: string;
   subjectCode: string;
+  unitCode?: string;
+  unitName?: string;
   subjectTitle: string;
   paperNumber: number;
   session: string;
-  variant: number;
+  variant: string;
   year: number;
   totalMarks: number;
   durationMinutes: number;
   status: string;
   questionsCount: number;
   questionNumbers?: number[];
+  gradeBoundaries?: Record<string, number | null> | null;
   paperTitle: string;
 }
 
@@ -72,6 +82,12 @@ interface GradePaperViewProps {
   searchQuery: string;
   credits: number;
   onGraded: (submission: GradedSubmission, remainingCredits: number) => void;
+  onAgentActiveChange?: (active: boolean) => void;
+  onResultStateChange?: (hasResult: boolean) => void;
+  resetResultSignal?: number;
+  initialSubjectCode?: string;
+  initialUnitCode?: string;
+  filterKey?: number;
 }
 
 export function GradePaperView({
@@ -80,6 +96,12 @@ export function GradePaperView({
   searchQuery,
   credits,
   onGraded,
+  onAgentActiveChange,
+  onResultStateChange,
+  resetResultSignal,
+  initialSubjectCode,
+  initialUnitCode,
+  filterKey,
 }: GradePaperViewProps) {
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
@@ -93,7 +115,21 @@ export function GradePaperView({
   const [selectedYear, setSelectedYear] = React.useState<string>("ALL");
   const [selectedSession, setSelectedSession] = React.useState<string>("ALL");
   const [selectedPaperId, setSelectedPaperId] = React.useState<string>("");
+  const [selectedUnitCode, setSelectedUnitCode] = React.useState<string>("ALL");
+  const [sessionMenuOpen, setSessionMenuOpen] = React.useState(false);
+  const [hoveredSessionKey, setHoveredSessionKey] = React.useState<string | null>(null);
+  const sessionMenuRef = React.useRef<HTMLDivElement>(null);
   const [selectedQuestionNum, setSelectedQuestionNum] = React.useState<string>("ALL");
+
+  React.useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (sessionMenuRef.current && !sessionMenuRef.current.contains(e.target as Node)) {
+        setSessionMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, []);
 
   // Multi-file upload & grading state
   const [selectedFiles, setSelectedFiles] = React.useState<File[]>([]);
@@ -103,8 +139,88 @@ export function GradePaperView({
   const [isGrading, setIsGrading] = React.useState(false);
   const [agentRun, setAgentRun] = React.useState<GradingAgentRun | null>(null);
   const abortRef = React.useRef<AbortController | null>(null);
+
   const [error, setError] = React.useState<string | null>(null);
   const [result, setResult] = React.useState<GradedSubmission | null>(null);
+  const [resultReport, setResultReport] = React.useState<Record<string, any> | null>(null);
+  const [markedPdfUrl, setMarkedPdfUrl] = React.useState<string | null>(null);
+  const [buildingMarkedPdf, setBuildingMarkedPdf] = React.useState(false);
+  const [solutionsOpen, setSolutionsOpen] = React.useState(false);
+  const [boundariesOpen, setBoundariesOpen] = React.useState(false);
+  const [practiceChapter, setPracticeChapter] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    onAgentActiveChange?.(Boolean(agentRun));
+  }, [agentRun, onAgentActiveChange]);
+
+  React.useEffect(() => {
+    onResultStateChange?.(Boolean(result));
+  }, [result, onResultStateChange]);
+
+  React.useEffect(() => {
+    if (!resetResultSignal) return;
+    setMarkedPdfUrl((prev) => {
+      if (prev) window.URL.revokeObjectURL(prev);
+      return null;
+    });
+    setResult(null);
+    setResultReport(null);
+    setSelectedFiles([]);
+    setAgentRun(null);
+  }, [resetResultSignal]);
+
+  // Build the full Marked Paper PDF (Red Ink + Unified MarkWise Stamp + Diagnostic Cover Page)
+  React.useEffect(() => {
+    if (!result || !resultReport || selectedFiles.length === 0) {
+      return;
+    }
+    let cancelled = false;
+    let createdUrl: string | null = null;
+    setBuildingMarkedPdf(true);
+
+    (async () => {
+      try {
+        const primaryFile = selectedFiles[0];
+        const sourceBytes = new Uint8Array(await primaryFile.arrayBuffer());
+        const sourceMime = primaryFile.type || "application/pdf";
+        const awarded = Number(resultReport.total_marks_awarded ?? result.score ?? 0);
+        const available = Number(resultReport.total_marks_available ?? result.total_marks ?? 75);
+        const grade = String(resultReport.grade || "—");
+
+        const finalBytes = await annotateMarkedPaperPdf({
+          sourceBytes,
+          sourceMime,
+          reportData: resultReport,
+          marks: awarded,
+          total: available,
+          grade,
+          stampConfig: DEFAULT_STAMP_CONFIG,
+          paperId: result.paper_id,
+          studentName: String(resultReport.student_name || "Candidate"),
+          candidateNumber: resultReport.candidate_number ? String(resultReport.candidate_number) : null,
+          assignmentTitle: result.paper_title,
+          subjectCode: result.subject_code,
+        });
+
+        if (cancelled) return;
+        const pdfBlob = new Blob([new Uint8Array(finalBytes)], { type: "application/pdf" });
+        createdUrl = window.URL.createObjectURL(pdfBlob);
+        setMarkedPdfUrl((prev) => {
+          if (prev) window.URL.revokeObjectURL(prev);
+          return createdUrl;
+        });
+      } catch (err) {
+        console.error("Failed to build stamped Marked PDF:", err);
+      } finally {
+        if (!cancelled) setBuildingMarkedPdf(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (createdUrl) window.URL.revokeObjectURL(createdUrl);
+    };
+  }, [result, resultReport, selectedFiles]);
 
   React.useEffect(() => {
     let active = true;
@@ -119,10 +235,15 @@ export function GradePaperView({
         setSubjects(subList);
         setPapers(paperList);
 
-        if (subList.length > 0) {
+        if (initialSubjectCode) {
+          setSelectedSubjectCode(initialSubjectCode.toUpperCase());
+        } else if (subList.length > 0) {
           setSelectedSubjectCode(subList[0].code);
         } else if (paperList.length > 0) {
           setSelectedSubjectCode(paperList[0].subjectCode);
+        }
+        if (initialUnitCode) {
+          setSelectedUnitCode(initialUnitCode.toUpperCase());
         }
       })
       .catch(() => {})
@@ -200,6 +321,12 @@ export function GradePaperView({
     subjectPapers.forEach((p) => p.session && set.add(p.session));
     return ["ALL", ...Array.from(set)];
   }, [subjectPapers]);
+
+  React.useEffect(() => {
+    if (!filterKey) return;
+    if (initialSubjectCode) setSelectedSubjectCode(initialSubjectCode.toUpperCase());
+    setSelectedUnitCode(initialUnitCode ? initialUnitCode.toUpperCase() : "ALL");
+  }, [filterKey, initialSubjectCode, initialUnitCode]);
 
   React.useEffect(() => {
     setSelectedYear("ALL");
@@ -410,22 +537,9 @@ export function GradePaperView({
       }
 
       const finishedAt = Date.now();
-      setAgentRun((prev) =>
-        prev
-          ? {
-              ...prev,
-              activeStep: prev.steps.length,
-              status: "done",
-              finishedAt,
-              stepDurations: {
-                ...prev.stepDurations,
-                [prev.activeStep]: finishedAt - stepStartedAt,
-              },
-            }
-          : null
-      );
-
+      setAgentRun(null);
       setResult(data.submission);
+      setResultReport(data.report || null);
       onGraded(data.submission, data.credits);
     } catch (err) {
       clearInterval(stepTimer);
@@ -446,6 +560,42 @@ export function GradePaperView({
     }
   };
 
+  const availableUnits = React.useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of papers) {
+      const code = (p.unitCode || p.subjectCode || "").toUpperCase();
+      if (!code) continue;
+      if (!map.has(code)) {
+        map.set(code, p.unitName || p.subjectTitle || code);
+      }
+    }
+    return Array.from(map.entries()).map(([code, name]) => ({
+      code,
+      label: `${code} · ${name}`,
+    }));
+  }, [papers]);
+
+  const unitFilteredPapers = React.useMemo(() => {
+    return filteredPapers.filter((p) => {
+      if (selectedUnitCode === "ALL") return true;
+      return (p.unitCode || p.subjectCode || "").toUpperCase() === selectedUnitCode;
+    });
+  }, [filteredPapers, selectedUnitCode]);
+
+  const sessionGroups = React.useMemo(() => {
+    const groups = new Map<string, WorkspacePaper[]>();
+    for (const p of unitFilteredPapers) {
+      const key = `${p.session} ${p.year}`.trim();
+      const arr = groups.get(key) || [];
+      arr.push(p);
+      groups.set(key, arr);
+    }
+    return Array.from(groups.entries()).map(([sessionLabel, items]) => ({
+      sessionLabel,
+      items,
+    }));
+  }, [unitFilteredPapers]);
+
   if (loadingData) {
     return (
       <div className="py-16 flex justify-center">
@@ -460,368 +610,564 @@ export function GradePaperView({
 
   const requiresExamPaper = mode === "paper" || mode === "blank";
 
+  // Immediate 2-column Result Studio once a paper finishes grading
+  if (result) {
+    const awarded = Number(resultReport?.total_marks_awarded ?? result.score ?? 0);
+    const available = Number(resultReport?.total_marks_available ?? result.total_marks ?? 0);
+    const pctStr =
+      resultReport?.percentage || (available > 0 ? `${((awarded / available) * 100).toFixed(1)}%` : "0%");
+    const grade = String(resultReport?.grade || "—");
+    const gradeTitle = String(resultReport?.grade_title || "");
+    const questions: Array<Record<string, any>> = Array.isArray(resultReport?.questions)
+      ? [...resultReport.questions].sort((a, b) => {
+          const pa = Number(a.total_marks) > 0 ? Number(a.marks_awarded) / Number(a.total_marks) : 0;
+          const pb = Number(b.total_marks) > 0 ? Number(b.marks_awarded) / Number(b.total_marks) : 0;
+          return pa - pb;
+        })
+      : [];
+    const strengths: string[] = Array.isArray(resultReport?.strengths_summary)
+      ? resultReport.strengths_summary
+      : [];
+    const improvements: string[] = Array.isArray(resultReport?.improvement_summary)
+      ? resultReport.improvement_summary
+      : [];
+    const fallbackPdfUrl = `/api/workspace/reports/${encodeURIComponent(result.report_id)}/pdf`;
+    const activePdfUrl = markedPdfUrl || fallbackPdfUrl;
+
+    const activePaperId = result.paper_id && result.paper_id !== "classified" ? result.paper_id : selectedPaper?.id || null;
+    const displayQuestions = questions;
+    const displayErrorCounts = {
+      blank: questions.reduce(
+        (acc, q) =>
+          acc +
+          (Array.isArray(q.parts)
+            ? q.parts.filter((p: any) => String(p.student_answer_detected || "").toLowerCase().includes("not attempted")).length
+            : 0),
+        0
+      ),
+      procedure: questions.reduce(
+        (acc, q) =>
+          acc +
+          (Array.isArray(q.parts)
+            ? q.parts.filter((p: any) => !p.is_correct && Number(p.marks_awarded || 0) === 0 && !String(p.student_answer_detected || "").toLowerCase().includes("not attempted")).length
+            : 0),
+        0
+      ),
+      silly: questions.reduce(
+        (acc, q) =>
+          acc +
+          (Array.isArray(q.parts)
+            ? q.parts.filter((p: any) => !p.is_correct && Number(p.marks_awarded || 0) > 0).length
+            : 0),
+        0
+      ),
+    };
+    const mistakeDetails = questions.flatMap((q) => {
+      const qNum = Number(q.question_number || 0);
+      const ch = String(q.chapter_title || "Question");
+      const parts: any[] = Array.isArray(q.parts) ? q.parts : [];
+      return parts
+        .filter((p) => !p.is_correct)
+        .map((p) => {
+          const isBlank = String(p.student_answer_detected || "").toLowerCase().includes("not attempted");
+          const awarded = Number(p.marks_awarded || 0);
+          const category: "blank" | "procedure" | "silly" = isBlank ? "blank" : awarded === 0 ? "procedure" : "silly";
+          const label = `Q${qNum}${p.part_label ? `(${p.part_label})` : ""}`;
+          const detail = String(p.feedback || p.comment || (isBlank ? "Not attempted." : "Marks deducted."));
+          return { label, chapter: ch, detail, category };
+        });
+    });
+
+    return (
+      <div className="flex-1 flex flex-col gap-4 min-h-0 w-full">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 min-h-0 flex-1 w-full">
+          {/* Left Column: Score, Grade & S1 Topic Analytics */}
+          <div className="lg:col-span-5 flex flex-col gap-4 min-h-0">
+            <div
+              className={`rounded-3xl border p-6 space-y-4 ${
+                isDark ? "border-white/10 bg-[#1a1320]" : "border-border bg-surface shadow-2xs"
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Grading Complete
+                  </p>
+                  <h2 className={`text-lg font-black font-title mt-1 ${isDark ? "text-white" : "text-foreground"}`}>
+                    {result.paper_title}
+                  </h2>
+                </div>
+                <span className="px-3.5 py-1.5 rounded-2xl bg-[#26192e] text-white text-lg font-black shrink-0">
+                  {grade}
+                </span>
+              </div>
+
+              <div className={`grid grid-cols-3 gap-3 pt-3 border-t ${isDark ? "border-white/10" : "border-border"}`}>
+                <div>
+                  <p className={`text-[10px] font-bold uppercase ${isDark ? "text-white/45" : "text-muted"}`}>Score</p>
+                  <p className={`text-xl font-black font-mono mt-0.5 ${isDark ? "text-white" : "text-foreground"}`}>
+                    {awarded}<span className="text-sm opacity-50">/{available}</span>
+                  </p>
+                </div>
+                <div>
+                  <p className={`text-[10px] font-bold uppercase ${isDark ? "text-white/45" : "text-muted"}`}>Percent</p>
+                  <p className="text-xl font-black font-mono text-primary mt-0.5">{pctStr}</p>
+                </div>
+                <div>
+                  <p className={`text-[10px] font-bold uppercase ${isDark ? "text-white/45" : "text-muted"}`}>Band</p>
+                  <p className={`text-sm font-bold mt-1.5 truncate ${isDark ? "text-white/85" : "text-foreground"}`}>
+                    {gradeTitle || `Grade ${grade}`}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2">
+                <a
+                  href={activePdfUrl}
+                  download={`${result.paper_title.replace(/[^a-zA-Z0-9_-]+/g, "_")}_Marked.pdf`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-[#26192e] hover:bg-[#3a2846] text-white text-xs font-bold transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5 text-[#ff8c12]" />
+                  {buildingMarkedPdf ? "Building PDF..." : "Marked PDF"}
+                </a>
+                {activePaperId && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setSolutionsOpen(true)}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-full bg-[#5b3a70] hover:bg-[#6e4887] text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-[#ffd199]" />
+                      Worked Solutions
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBoundariesOpen(true)}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-full bg-[#ff8c12] hover:bg-[#e57a08] text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
+                    >
+                      <Award className="w-3.5 h-3.5 text-white" />
+                      Boundaries
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* Apache ECharts S1 Chapter Mastery & Mistake Analytics + Practice Button */}
+            <S1AnalyticsCharts
+              isDark={isDark}
+              questions={displayQuestions.map((q) => ({
+                question_number: Number(q.question_number || 0),
+                chapter_title: String(q.chapter_title || "Question"),
+                marks_awarded: Number(q.marks_awarded || 0),
+                total_marks: Number(q.total_marks || 1),
+              }))}
+              errorCounts={displayErrorCounts}
+              mistakeDetails={mistakeDetails}
+              onPracticeChapter={(ch) => setPracticeChapter(ch)}
+            />
+
+            {/* Strengths & Focus Areas */}
+            {(strengths.length > 0 || improvements.length > 0) && (
+              <div
+                className={`rounded-3xl border p-5 grid grid-cols-1 gap-3 ${
+                  isDark ? "border-white/10 bg-[#1a1320]" : "border-border bg-surface shadow-2xs"
+                }`}
+              >
+                {improvements.length > 0 && (
+                  <div className="space-y-1">
+                    <p className="text-[11px] font-bold text-rose-600">Focus Areas</p>
+                    <ul className={`text-xs space-y-1 list-disc pl-4 ${isDark ? "text-white/75" : "text-muted"}`}>
+                      {improvements.slice(0, 3).map((item, idx) => (
+                        <li key={idx}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {strengths.length > 0 && (
+                  <div className="space-y-1">
+                    <p className="text-[11px] font-bold text-emerald-600">Strengths</p>
+                    <ul className={`text-xs space-y-1 list-disc pl-4 ${isDark ? "text-white/75" : "text-muted"}`}>
+                      {strengths.slice(0, 3).map((item, idx) => (
+                        <li key={idx}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Right Column: Live Marked Paper PDF Viewer (Red Ink + Unified MarkWise Stamp) */}
+          <div
+            className={`lg:col-span-7 rounded-3xl border overflow-hidden flex flex-col min-h-[640px] ${
+              isDark ? "border-white/10 bg-[#1a1320]" : "border-border bg-surface shadow-2xs"
+            }`}
+          >
+            <div
+              className={`px-5 py-3 border-b flex items-center justify-between ${
+                isDark ? "border-white/10" : "border-border"
+              }`}
+            >
+              <span className={`text-xs font-bold flex items-center gap-2 ${isDark ? "text-white" : "text-foreground"}`}>
+                <FileText className="w-4 h-4 text-primary" />
+                Marked Paper (Red Ink + Stamp)
+              </span>
+              <a
+                href={activePdfUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="text-[11px] font-bold text-primary hover:underline"
+              >
+                Open in new tab ↗
+              </a>
+            </div>
+            {buildingMarkedPdf && !markedPdfUrl ? (
+              <div className="flex-1 flex flex-col items-center justify-center gap-3 p-10">
+                <CatLoader
+                  size={90}
+                  message="Applying Red Ink & Examiner Stamp..."
+                  submessage="Building your full annotated Marked Paper PDF"
+                />
+              </div>
+            ) : (
+              <iframe
+                src={activePdfUrl}
+                title="Marked Paper (Red Ink + Stamp)"
+                className="w-full flex-1 bg-white min-h-[600px]"
+              />
+            )}
+          </div>
+        </div>
+
+        <WorkedSolutionsModal
+          isOpen={solutionsOpen}
+          onClose={() => setSolutionsOpen(false)}
+          paperId={activePaperId}
+          title={result.paper_title}
+        />
+        <GradeBoundariesViewModal
+          open={boundariesOpen}
+          paperId={activePaperId}
+          title={result.paper_title}
+          studentScore={questions.length <= 1 ? null : awarded}
+          studentGrade={questions.length <= 1 ? null : grade}
+          onClose={() => setBoundariesOpen(false)}
+        />
+        <ChapterPracticeModal
+          open={!!practiceChapter}
+          chapter={practiceChapter}
+          unitCode={selectedPaper?.unitCode || result.subject_code}
+          onClose={() => setPracticeChapter(null)}
+        />
+      </div>
+    );
+  }
+
+  const activeSessionKey =
+    hoveredSessionKey && sessionGroups.some((g) => g.sessionLabel === hoveredSessionKey)
+      ? hoveredSessionKey
+      : sessionGroups[0]?.sessionLabel || null;
+  const activeSessionItems =
+    sessionGroups.find((g) => g.sessionLabel === activeSessionKey)?.items || [];
+
   return (
-    <div className="flex-1 flex flex-col gap-4 min-h-0">
-      {/* Main 12-Col Grading Studio */}
-      <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-6 min-h-0">
-        {/* Left Column: Cascading Filtration (Board -> Subject -> Paper) */}
+    <div className="flex-1 flex flex-col gap-5 min-h-0 max-w-6xl w-full mx-auto">
+      {/* Top Cascading Selection Bar (Unit -> Year -> Session & Exam hover flyout -> Scope) */}
+      <div
+        className={`rounded-3xl border p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end ${
+          isDark
+            ? "border-white/10 bg-[#1a1320]"
+            : "border-border bg-surface shadow-2xs"
+        }`}
+      >
+        <div className="lg:col-span-4 space-y-1">
+          <label className={`text-[11px] font-bold flex items-center gap-1.5 ${isDark ? "text-white/65" : "text-muted"}`}>
+            <Layers className="w-3.5 h-3.5 text-primary" />
+            Unit
+          </label>
+          <RoundedDropdown
+            isDark={isDark}
+            value={selectedUnitCode}
+            onChange={(val) => {
+              setSelectedUnitCode(val);
+              const first = papers.find(
+                (p) => val === "ALL" || (p.unitCode || p.subjectCode).toUpperCase() === val
+              );
+              if (first) setSelectedPaperId(first.id);
+            }}
+            options={[
+              { value: "ALL", label: "All Units" },
+              ...availableUnits.map((u) => ({ value: u.code, label: u.label })),
+            ]}
+          />
+        </div>
+
+        {requiresExamPaper ? (
+          <>
+            <div className="lg:col-span-2 space-y-1">
+              <label className={`text-[11px] font-bold ${isDark ? "text-white/65" : "text-muted"}`}>
+                Year
+              </label>
+              <RoundedDropdown
+                isDark={isDark}
+                value={selectedYear}
+                onChange={setSelectedYear}
+                options={availableYears.map((y) => ({
+                  value: y,
+                  label: y === "ALL" ? "All Years" : y,
+                }))}
+              />
+            </div>
+
+            <div className="lg:col-span-4 space-y-1 relative" ref={sessionMenuRef}>
+              <label className={`text-[11px] font-bold ${isDark ? "text-white/65" : "text-muted"}`}>
+                Session &amp; Exam
+              </label>
+              <button
+                type="button"
+                onClick={() => setSessionMenuOpen((o) => !o)}
+                className={`w-full h-10 px-3.5 rounded-2xl border text-left text-xs font-bold flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                  isDark
+                    ? "border-white/15 bg-white/[0.04] text-white hover:bg-white/[0.08]"
+                    : "border-border bg-background text-foreground hover:bg-muted-light"
+                }`}
+              >
+                <span className="truncate">
+                  {selectedPaper
+                    ? `${selectedPaper.session} ${selectedPaper.year} — Paper ${selectedPaper.paperNumber}${
+                        selectedPaper.variant && selectedPaper.variant !== "01" && selectedPaper.variant !== "1"
+                          ? ` (${selectedPaper.variant})`
+                          : ""
+                      }`
+                    : "Choose session & exam..."}
+                </span>
+                <ChevronDown className="w-4 h-4 shrink-0 opacity-60" />
+              </button>
+
+              {sessionMenuOpen && (
+                <div
+                  className={`absolute left-0 right-0 sm:right-auto sm:w-[460px] top-full mt-2 z-40 rounded-2xl border shadow-2xl overflow-hidden grid grid-cols-1 sm:grid-cols-2 ${
+                    isDark
+                      ? "border-white/15 bg-[#1e1625] text-white"
+                      : "border-border bg-white text-foreground"
+                  }`}
+                >
+                  {/* Left: Sessions (hover or click) */}
+                  <div
+                    className={`p-2 space-y-1 max-h-72 overflow-y-auto border-b sm:border-b-0 sm:border-r ${
+                      isDark ? "border-white/10" : "border-border"
+                    }`}
+                  >
+                    {sessionGroups.length === 0 ? (
+                      <p className="text-xs text-muted p-3 text-center">No sessions found.</p>
+                    ) : (
+                      sessionGroups.map((g) => {
+                        const isActive = g.sessionLabel === activeSessionKey;
+                        return (
+                          <button
+                            key={g.sessionLabel}
+                            type="button"
+                            onMouseEnter={() => setHoveredSessionKey(g.sessionLabel)}
+                            onClick={() => setHoveredSessionKey(g.sessionLabel)}
+                            className={`w-full px-3 py-2 rounded-xl text-left text-xs font-bold flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                              isActive
+                                ? "bg-primary text-white"
+                                : isDark
+                                ? "hover:bg-white/10 text-white/80"
+                                : "hover:bg-muted-light text-foreground"
+                            }`}
+                          >
+                            <span>{g.sessionLabel}</span>
+                            <span className="flex items-center gap-1 text-[10px] opacity-80">
+                              {g.items.length}
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  {/* Right: Exams in hovered session */}
+                  <div className="p-2 space-y-1 max-h-72 overflow-y-auto">
+                    {activeSessionItems.map((p) => {
+                      const isSel = selectedPaper?.id === p.id;
+                      const showVar = p.variant && p.variant !== "01" && p.variant !== "1";
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedPaperId(p.id);
+                            setSessionMenuOpen(false);
+                          }}
+                          className={`w-full px-3 py-2 rounded-xl text-left transition-colors cursor-pointer ${
+                            isSel
+                              ? "bg-primary/15 border border-primary/40"
+                              : isDark
+                              ? "hover:bg-white/10"
+                              : "hover:bg-muted-light"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold">
+                              Paper {p.paperNumber}
+                              {showVar ? ` (${p.variant})` : ""}
+                            </span>
+                            <span className="text-[10px] font-mono text-emerald-600 font-bold">
+                              {p.questionsCount} Qs
+                            </span>
+                          </div>
+                          <p className="text-[10px] font-mono opacity-60 mt-0.5">
+                            {p.totalMarks} marks · {p.durationMinutes} min · Var {p.variant}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="lg:col-span-2 space-y-1">
+              <label className={`text-[11px] font-bold ${isDark ? "text-white/65" : "text-muted"}`}>
+                Scope
+              </label>
+              <RoundedDropdown
+                isDark={isDark}
+                value={selectedQuestionNum}
+                onChange={setSelectedQuestionNum}
+                options={questionOptions}
+              />
+            </div>
+          </>
+        ) : (
+          <div className="lg:col-span-8 flex items-center gap-2 text-xs text-muted px-2 py-2">
+            <Wand2 className="w-4 h-4 text-primary shrink-0" />
+            <span>
+              Classified Auto-Match searches across all{" "}
+              <strong>{activeSubject?.papersCount || papers.length}</strong> indexed papers for{" "}
+              <strong>{selectedUnitCode === "ALL" ? activeSubject?.name : selectedUnitCode}</strong>.
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* Single Centered Spec + Upload Card */}
+      <div className="flex-1 flex flex-col gap-4 min-h-0">
         <div
-          className={`lg:col-span-6 rounded-3xl border p-6 flex flex-col gap-4 min-h-0 ${
+          className={`rounded-3xl border p-6 space-y-4 ${
             isDark
               ? "border-white/10 bg-[#1a1320]"
               : "border-border bg-surface shadow-2xs"
           }`}
         >
-          {/* Step 1: Board Filter Pills */}
-          <div className="space-y-2">
-            <span
-              className={`text-xs font-bold flex items-center gap-1.5 ${
-                isDark ? "text-white/75" : "text-foreground"
-              }`}
-            >
-              <Filter className="w-3.5 h-3.5 text-primary" />
-              1. Exam Board
-            </span>
-            <div className="flex flex-wrap gap-2">
-              {boards.map((board) => {
-                const active = selectedBoard === board;
-                return (
-                  <button
-                    key={board}
-                    type="button"
-                    onClick={() => setSelectedBoard(board)}
-                    className={`px-3 py-1.5 rounded-full text-[11px] font-bold transition-colors cursor-pointer ${
-                      active
-                        ? "bg-primary text-white"
-                        : isDark
-                        ? "bg-white/[0.06] text-white/70 hover:text-white"
-                        : "bg-background border border-border text-muted hover:text-foreground"
-                    }`}
-                  >
-                    {board === "ALL" ? "All Boards" : board}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Step 2: Subject Selection */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span
-                className={`text-xs font-bold flex items-center gap-1.5 ${
-                  isDark ? "text-white/75" : "text-foreground"
-                }`}
-              >
-                <Layers className="w-3.5 h-3.5 text-primary" />
-                2. Select Subject
-              </span>
-              <span className={`text-[11px] font-mono ${isDark ? "text-white/50" : "text-muted"}`}>
-                {filteredSubjects.length} subject{filteredSubjects.length === 1 ? "" : "s"}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {filteredSubjects.map((sub) => {
-                const isSelected = activeSubject?.code === sub.code;
-                return (
-                  <button
-                    key={sub.id}
-                    type="button"
-                    onClick={() => setSelectedSubjectCode(sub.code)}
-                    className={`text-left p-3.5 rounded-2xl border transition-all cursor-pointer ${
-                      isSelected
-                        ? "border-primary bg-primary/10"
-                        : isDark
-                        ? "border-white/10 bg-white/[0.02] hover:bg-white/[0.05]"
-                        : "border-border bg-background hover:bg-muted-light"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="px-2 py-0.5 rounded bg-primary/15 text-primary font-mono font-bold text-[11px]">
-                        {sub.code}
-                      </span>
-                      <span className={`text-[10px] font-mono ${isDark ? "text-white/55" : "text-muted"}`}>
-                        {sub.papersCount} paper{sub.papersCount === 1 ? "" : "s"}
-                      </span>
-                    </div>
-                    <p
-                      className={`text-xs font-bold mt-2 truncate ${
-                        isDark ? "text-white" : "text-foreground"
-                      }`}
-                    >
-                      {sub.name}
-                    </p>
-                    <p className={`text-[10px] truncate mt-0.5 ${isDark ? "text-white/50" : "text-muted"}`}>
-                      {sub.board}
-                    </p>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Step 3: Exam Paper Selection (Past Paper & Blank Paper modes) */}
-          {requiresExamPaper ? (
-            <div className="flex-1 flex flex-col gap-3 pt-1 min-h-0">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span
-                  className={`text-xs font-bold ${
-                    isDark ? "text-white/75" : "text-foreground"
-                  }`}
-                >
-                  3. Select Exam Paper
-                </span>
-
-                <div className="flex items-center gap-2 w-full sm:w-auto">
-                  <div className="w-28">
-                    <RoundedDropdown
-                      isDark={isDark}
-                      value={selectedYear}
-                      onChange={setSelectedYear}
-                      options={availableYears.map((y) => ({
-                        value: y,
-                        label: y === "ALL" ? "All Years" : y,
-                      }))}
-                    />
-                  </div>
-
-                  <div className="w-32">
-                    <RoundedDropdown
-                      isDark={isDark}
-                      value={selectedSession}
-                      onChange={setSelectedSession}
-                      options={availableSessions.map((sess) => ({
-                        value: sess,
-                        label: sess === "ALL" ? "All Sessions" : sess,
-                      }))}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex-1 space-y-2 overflow-y-auto no-scrollbar pr-1 min-h-0">
-                {filteredPapers.length === 0 ? (
-                  <p className={`text-xs py-6 text-center ${isDark ? "text-white/55" : "text-muted"}`}>
-                    No papers match this filter.
-                  </p>
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-primary flex items-center gap-1.5">
+                {mode === "classified" ? (
+                  <>
+                    <Wand2 className="w-3.5 h-3.5" /> Classified Auto-Match
+                  </>
+                ) : mode === "blank" ? (
+                  <>
+                    <FileEdit className="w-3.5 h-3.5" /> Blank Paper (Known Question)
+                  </>
                 ) : (
-                  filteredPapers.map((p) => {
-                    const isSelected = selectedPaper?.id === p.id;
-                    const hasQuestions = p.questionsCount > 0;
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => setSelectedPaperId(p.id)}
-                        className={`w-full text-left p-3.5 rounded-2xl border transition-all cursor-pointer ${
-                          isSelected
-                            ? "border-primary bg-primary/10"
-                            : isDark
-                            ? "border-white/10 bg-white/[0.02] hover:bg-white/[0.05]"
-                            : "border-border bg-background hover:bg-muted-light"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span
-                            className={`text-xs font-bold ${
-                              isDark ? "text-white" : "text-foreground"
-                            }`}
-                          >
-                            {p.session} {p.year} — Paper {p.paperNumber}
-                          </span>
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
-                              hasQuestions
-                                ? "bg-emerald-500/15 text-emerald-500"
-                                : "bg-amber-500/15 text-amber-500"
-                            }`}
-                          >
-                            {hasQuestions ? `${p.questionsCount} Qs ready` : "0 Qs ingested"}
-                          </span>
-                        </div>
-                        <div
-                          className={`flex items-center gap-3 text-[11px] font-mono mt-1.5 ${
-                            isDark ? "text-white/55" : "text-muted"
-                          }`}
-                        >
-                          <span>{p.totalMarks} marks</span>
-                          <span>•</span>
-                          <span>{p.durationMinutes} min</span>
-                          <span>•</span>
-                          <span>{p.status}</span>
-                        </div>
-                      </button>
-                    );
-                  })
+                  "Selected Paper Spec"
                 )}
-              </div>
-            </div>
-          ) : (
-            /* Classified Mode Info */
-            <div
-              className={`rounded-2xl border p-5 space-y-2 ${
-                isDark
-                  ? "border-primary/25 bg-primary/10"
-                  : "border-primary/25 bg-primary-light"
-              }`}
-            >
-              <p className={`text-xs font-bold flex items-center gap-2 ${isDark ? "text-white" : "text-foreground"}`}>
-                <Wand2 className="w-4 h-4 text-primary" />
-                Classified Auto-Match Mode
               </p>
-              <p className={`text-xs leading-relaxed ${isDark ? "text-white/75" : "text-muted"}`}>
-                You selected <strong>{activeSubject?.name || activeSubject?.code}</strong>. Upload
-                one or more images of your classified question &amp; working — MarkWise will search
-                across all <strong>{activeSubject?.papersCount || 0}</strong> indexed papers to
-                identify the exact mark scheme and grade it.
-              </p>
-            </div>
-          )}
-        </div>
-
-        {/* Right Column: Spec + Question Scope Dropdown + Upload */}
-        <div className="lg:col-span-6 flex flex-col gap-4 min-h-0">
-          {/* Specification & Question Scope Card */}
-          <div
-            className={`rounded-3xl border p-6 space-y-4 ${
-              isDark
-                ? "border-white/10 bg-[#1a1320]"
-                : "border-border bg-surface shadow-2xs"
-            }`}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="text-[10px] font-mono uppercase tracking-widest text-primary font-bold flex items-center gap-1.5">
-                  {mode === "classified" ? (
-                    <>
-                      <Wand2 className="w-3 h-3" /> Classified Auto-Match
-                    </>
-                  ) : mode === "blank" ? (
-                    <>
-                      <FileEdit className="w-3 h-3" /> Blank Paper (Known Question)
-                    </>
-                  ) : (
-                    "Selected Paper Spec"
-                  )}
-                </p>
-                <h3
-                  className={`text-lg font-black font-title mt-0.5 ${
-                    isDark ? "text-white" : "text-foreground"
-                  }`}
-                >
-                  {mode === "classified"
-                    ? `${activeSubject?.name || "Select Subject"} (${activeSubject?.code || "—"})`
-                    : selectedPaper?.paperTitle || "Select an Exam Paper"}
-                </h3>
-                <p className={`text-xs mt-0.5 ${isDark ? "text-white/60" : "text-muted"}`}>
-                  {mode === "classified"
-                    ? `${activeSubject?.board || ""} • ${activeSubject?.qualification || ""}`
-                    : selectedPaper
-                    ? `${selectedPaper.board} • ${selectedPaper.qualification}`
-                    : "Choose a paper on the left"}
-                </p>
-              </div>
-              <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-primary/15 text-primary text-[11px] font-bold shrink-0">
-                <Sparkles className="w-3 h-3" />
-                1 Credit
-              </span>
-            </div>
-
-            {/* Question Scope / Question Number Dropdown for Past Paper & Blank Paper */}
-            {requiresExamPaper && (
-              <div
-                className={`pt-3 border-t flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                  isDark ? "border-white/10" : "border-border"
-                }`}
-              >
-                <div>
-                  <p className={`text-xs font-bold ${isDark ? "text-white" : "text-foreground"}`}>
-                    {mode === "blank" ? "Which Question Did You Solve?" : "Grading Scope"}
-                  </p>
-                  <p className={`text-[11px] ${isDark ? "text-white/55" : "text-muted"}`}>
-                    {mode === "blank"
-                      ? "Pick the exact question number from this exam paper."
-                      : "Grade the full exam or target a single question."}
-                  </p>
-                </div>
-                <div className="w-full sm:w-56 shrink-0">
-                  <RoundedDropdown
-                    isDark={isDark}
-                    value={selectedQuestionNum}
-                    onChange={setSelectedQuestionNum}
-                    options={questionOptions}
-                  />
-                </div>
-              </div>
-            )}
-
-            <div
-              className={`grid grid-cols-3 gap-3 pt-3 border-t text-xs ${
-                isDark ? "border-white/10" : "border-border"
-              }`}
-            >
-              <div>
-                <p className={`text-[10px] uppercase font-bold ${isDark ? "text-white/45" : "text-muted"}`}>
-                  Total Marks
-                </p>
-                <p className={`font-mono font-bold mt-0.5 flex items-center gap-1 ${isDark ? "text-white" : "text-foreground"}`}>
-                  <Award className="w-3.5 h-3.5 text-primary" />
-                  {mode === "classified"
-                    ? "Auto"
-                    : `${selectedPaper?.totalMarks ?? "—"}m`}
-                </p>
-              </div>
-              <div>
-                <p className={`text-[10px] uppercase font-bold ${isDark ? "text-white/45" : "text-muted"}`}>
-                  Duration
-                </p>
-                <p className={`font-mono font-bold mt-0.5 flex items-center gap-1 ${isDark ? "text-white" : "text-foreground"}`}>
-                  <Clock className="w-3.5 h-3.5 text-primary" />
-                  {mode === "classified"
-                    ? "Auto-Match"
-                    : `${selectedPaper?.durationMinutes ?? "—"} min`}
-                </p>
-              </div>
-              <div>
-                <p className={`text-[10px] uppercase font-bold ${isDark ? "text-white/45" : "text-muted"}`}>
-                  Indexed
-                </p>
-                <p className={`font-mono font-bold mt-0.5 ${isDark ? "text-white" : "text-foreground"}`}>
-                  {mode === "classified"
-                    ? `${activeSubject?.papersCount ?? 0} papers`
-                    : `${selectedPaper?.questionsCount ?? 0} Qs`}
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {/* Upload Dropzone (stretches to fill remaining right column height) */}
-          <div
-            className={`flex-1 rounded-3xl border p-6 flex flex-col gap-4 min-h-0 ${
-              isDark
-                ? "border-white/10 bg-[#1a1320]"
-                : "border-border bg-surface shadow-2xs"
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <h2
-                className={`text-sm font-bold font-title ${
+              <h3
+                className={`text-lg font-black font-title mt-0.5 ${
                   isDark ? "text-white" : "text-foreground"
                 }`}
               >
                 {mode === "classified"
-                  ? "Upload Classified Image(s) or PDF"
-                  : mode === "blank"
-                  ? `Upload Blank Paper Solution (Q${selectedQuestionNum})`
-                  : selectedQuestionNum === "ALL"
-                  ? "Upload Full Exam Script"
-                  : `Upload Question ${selectedQuestionNum} Script`}
-              </h2>
-              <span className={`text-[11px] font-mono ${isDark ? "text-white/55" : "text-muted"}`}>
-                {credits} credits left
+                  ? `${selectedUnitCode === "ALL" ? activeSubject?.name || "Select Unit" : selectedUnitCode}`
+                  : selectedPaper?.paperTitle || "Select an Exam Paper"}
+              </h3>
+              <div className={`flex flex-wrap items-center gap-3 text-xs mt-1.5 ${isDark ? "text-white/65" : "text-muted"}`}>
+                <span>{selectedPaper?.board || activeSubject?.board || "Pearson Edexcel"}</span>
+                <span>•</span>
+                <span className="inline-flex items-center gap-1 font-mono font-semibold">
+                  <Award className="w-3.5 h-3.5 text-primary" />
+                  {mode === "classified" ? "Auto" : `${selectedPaper?.totalMarks ?? "—"} marks`}
+                </span>
+                <span>•</span>
+                <span className="inline-flex items-center gap-1 font-mono font-semibold">
+                  <Clock className="w-3.5 h-3.5 text-primary" />
+                  {mode === "classified" ? "Auto-Match" : `${selectedPaper?.durationMinutes ?? "—"} min`}
+                </span>
+                <span>•</span>
+                <span className="font-mono font-semibold">
+                  {mode === "classified"
+                    ? `${activeSubject?.papersCount ?? 0} papers`
+                    : `${selectedPaper?.questionsCount ?? 0} Qs ready`}
+                </span>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {requiresExamPaper && selectedPaper && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setBoundariesOpen(true)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-[11px] font-bold transition-colors cursor-pointer ${
+                      isDark
+                        ? "border-white/15 bg-white/5 hover:bg-white/10 text-white"
+                        : "border-border bg-white hover:bg-[#ff8c12]/10 text-foreground"
+                    }`}
+                    title="View official grade boundaries for this paper"
+                  >
+                    <Award className="w-3.5 h-3.5 text-primary" />
+                    Boundaries
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSolutionsOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#26192e] hover:bg-[#3a2846] text-white text-[11px] font-bold transition-colors cursor-pointer"
+                    title="View all worked solutions for this paper"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-primary" />
+                    Worked Solutions
+                  </button>
+                </>
+              )}
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-primary/15 text-primary text-[11px] font-bold shrink-0">
+                <Coins className="w-3.5 h-3.5" />
+                1 Credit
               </span>
             </div>
+          </div>
+        </div>
+
+        {/* Upload Dropzone (compact balanced height) */}
+        <div
+          className={`rounded-3xl border p-6 flex flex-col gap-4 ${
+            isDark
+              ? "border-white/10 bg-[#1a1320]"
+              : "border-border bg-surface shadow-2xs"
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <h2
+              className={`text-sm font-bold font-title ${
+                isDark ? "text-white" : "text-foreground"
+              }`}
+            >
+              {mode === "classified"
+                ? "Upload Classified Image(s) or PDF"
+                : mode === "blank"
+                ? `Upload Blank Paper Solution (Q${selectedQuestionNum})`
+                : selectedQuestionNum === "ALL"
+                ? "Upload Full Exam Script"
+                : `Upload Question ${selectedQuestionNum} Script`}
+            </h2>
+          </div>
 
             <input
               ref={fileInputRef}
@@ -938,7 +1284,7 @@ export function GradePaperView({
                   handleFilesPick(e.dataTransfer.files);
                 }}
                 onClick={() => fileInputRef.current?.click()}
-                className={`flex-1 flex flex-col items-center justify-center min-h-[160px] rounded-3xl border-2 border-dashed p-8 text-center transition-all cursor-pointer ${
+                className={`flex flex-col items-center justify-center h-[240px] rounded-3xl border-2 border-dashed p-6 text-center transition-all cursor-pointer ${
                   isDragging
                     ? isDark
                       ? "border-primary bg-primary/15 scale-[1.01]"
@@ -1047,49 +1393,27 @@ export function GradePaperView({
             </div>
           </div>
 
-          {/* Grading Result Banner */}
-          {result && (
-            <div
-              className={`rounded-3xl border p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
-                isDark
-                  ? "border-emerald-500/30 bg-emerald-500/10"
-                  : "border-success/30 bg-success-light"
-              }`}
-            >
-              <div className="flex items-start gap-3">
-                <CheckCircle2 className="w-6 h-6 text-emerald-500 shrink-0 mt-0.5" />
-                <div>
-                  <p className={`text-sm font-black font-title ${isDark ? "text-white" : "text-foreground"}`}>
-                    {result.paper_title} Graded!
-                  </p>
-                  <p className={`text-xs mt-0.5 ${isDark ? "text-white/75" : "text-muted"}`}>
-                    Score:{" "}
-                    <strong className="font-mono text-primary">
-                      {result.score} / {result.total_marks}
-                    </strong>
-                  </p>
-                </div>
-              </div>
-
-              <a
-                href={`/api/workspace/reports/${encodeURIComponent(result.report_id)}/pdf`}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-secondary hover:bg-secondary-hover text-white text-xs font-bold shrink-0"
-              >
-                <Download className="w-4 h-4 text-primary" />
-                <span>Diagnostic PDF</span>
-              </a>
-            </div>
-          )}
         </div>
-      </div>
 
       <GradingAgentProgress
         run={agentRun}
         isDark={isDark}
         onDismiss={() => setAgentRun(null)}
         onCancel={() => abortRef.current?.abort()}
+      />
+
+      <WorkedSolutionsModal
+        isOpen={solutionsOpen}
+        onClose={() => setSolutionsOpen(false)}
+        paperId={selectedPaper?.id || null}
+        title={selectedPaper?.paperTitle || "Worked Solutions"}
+      />
+      <GradeBoundariesViewModal
+        open={boundariesOpen}
+        paperId={selectedPaper?.id || null}
+        title={selectedPaper?.paperTitle}
+        initialBoundaries={(selectedPaper?.gradeBoundaries as any) ?? null}
+        onClose={() => setBoundariesOpen(false)}
       />
     </div>
   );

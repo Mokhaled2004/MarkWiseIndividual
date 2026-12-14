@@ -3,7 +3,8 @@ import { cookies } from "next/headers";
 import { randomUUID } from "crypto";
 import { eq, sql } from "drizzle-orm";
 import { db, ensureMainUsersTable, withDbRetry } from "@/db";
-import { mainSubmissions, mainUsers } from "@/db/schema";
+import { platformSql } from "@/db/platform";
+import { individualSubmissions, mainSubmissions, mainUsers } from "@/db/schema";
 import { AUTH_COOKIE_NAME, verifyAuthToken } from "@/lib/auth";
 
 const BACKEND_API_URL = process.env.BACKEND_API_URL || "http://127.0.0.1:8000";
@@ -110,6 +111,19 @@ export async function POST(req: Request) {
       if (questionNumber && Number.isFinite(questionNumber)) {
         backendForm.append("question_number", String(questionNumber));
       }
+      if (!questionNumber) {
+        try {
+          const gbRows = await platformSql`
+            SELECT grade_boundaries FROM exam_papers WHERE id = ${paperId} LIMIT 1
+          `;
+          const gb = gbRows[0]?.grade_boundaries;
+          if (gb && typeof gb === "object") {
+            backendForm.append("grade_boundaries", JSON.stringify(gb));
+          }
+        } catch {
+          // Soft fallback to percentage grading if boundaries lookup fails
+        }
+      }
 
       try {
         backendRes = await fetch(`${BACKEND_API_URL}/api/corrections/grade-submission`, {
@@ -128,17 +142,30 @@ export async function POST(req: Request) {
 
     const reportData = await backendRes.json().catch(() => null);
     if (!backendRes.ok || !reportData) {
+      console.error("Workspace grade backend error:", backendRes.status, reportData);
+      const clientSafeError =
+        backendRes.status >= 400 && backendRes.status < 500 && typeof reportData?.detail === "string"
+          ? reportData.detail
+          : "Grading could not be completed right now. Please try again in a moment.";
       return NextResponse.json(
-        { error: reportData?.detail || reportData?.error || "Grading failed on backend." },
-        { status: backendRes.status || 500 }
+        { error: clientSafeError },
+        { status: backendRes.status >= 500 ? 500 : backendRes.status || 500 }
       );
     }
 
     const reportId = String(
       reportData.report_id || reportData.submission_id || reportData.id || `rep-${Date.now()}`
     );
-    const score = Number(reportData.total_score ?? reportData.score ?? 0);
-    const totalMarks = Number(reportData.total_marks ?? reportData.max_marks ?? 0);
+    const score = Number(
+      reportData.total_marks_awarded ?? reportData.total_score ?? reportData.score ?? 0
+    );
+    const totalMarks = Number(
+      reportData.total_marks_available ?? reportData.total_marks ?? reportData.max_marks ?? 0
+    );
+    const percentage = String(
+      reportData.percentage || (totalMarks > 0 ? `${((score / totalMarks) * 100).toFixed(1)}%` : "0%")
+    );
+    const grade = String(reportData.grade || "U");
 
     let resolvedTitle = paperTitle;
     if (mode === "classified") {
@@ -164,6 +191,25 @@ export async function POST(req: Request) {
         })
         .returning()
     );
+
+    // Also persist full report JSON in individual_submissions
+    withDbRetry(() =>
+      db.insert(individualSubmissions).values({
+        id: subId,
+        user_id: user.id,
+        mode: mode === "classified" ? "classified" : mode === "blank" ? "blank" : "pastpaper",
+        subject_code: paperCode,
+        paper_id: mode === "classified" ? "classified" : paperId,
+        paper_title: resolvedTitle,
+        total_marks_awarded: score,
+        total_marks_available: totalMarks || 75,
+        percentage,
+        grade,
+        grade_boundaries_used: Boolean(reportData.grade_boundaries),
+        report_data: reportData,
+        status: "GRADED",
+      })
+    ).catch((e) => console.error("individual_submissions insert skipped:", e));
 
     const updatedUsers = await withDbRetry(() =>
       db
