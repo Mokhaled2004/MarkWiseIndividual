@@ -18,6 +18,7 @@ interface RoundedDropdownProps {
   placeholder?: string;
   className?: string;
   isDark?: boolean;
+  alignRight?: boolean;
 }
 
 export function RoundedDropdown({
@@ -27,6 +28,7 @@ export function RoundedDropdown({
   placeholder = "Select an option",
   className = "",
   isDark = false,
+  alignRight = false,
 }: RoundedDropdownProps) {
   const [isOpen, setIsOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -80,7 +82,7 @@ export function RoundedDropdown({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 6, scale: 0.98 }}
             transition={{ duration: 0.15 }}
-            className={`absolute left-0 min-w-full w-max max-w-[min(90vw,380px)] mt-2 rounded-2xl border shadow-2xl z-50 p-1.5 max-h-72 overflow-y-auto no-scrollbar ${
+            className={`absolute ${alignRight ? "right-0" : "left-0"} min-w-full w-max max-w-[min(90vw,360px)] mt-2 rounded-2xl border shadow-2xl z-50 p-1.5 max-h-72 overflow-y-auto no-scrollbar ${
               isDark
                 ? "bg-[#1a1320] border-white/15"
                 : "bg-surface border-border"

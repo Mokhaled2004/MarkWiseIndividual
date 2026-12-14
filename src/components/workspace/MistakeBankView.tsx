@@ -108,8 +108,21 @@ export function MistakeBankView({
     [mistakes, conqueredIds]
   );
 
-  const subjectNames = React.useMemo(
-    () => Array.from(new Set(enriched.map((m) => m.subjectCode).filter(Boolean))).sort(),
+  const subjectUnitTree = React.useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    for (const m of enriched) {
+      const s = (m.subjectCode || "").toUpperCase();
+      const u = (m.unitCode || m.subjectCode || "").toUpperCase();
+      if (!s) continue;
+      if (!map.has(s)) map.set(s, new Set());
+      if (u) map.get(s)!.add(u);
+    }
+    return Array.from(map.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([subject, units]) => ({ subject, units: Array.from(units).sort() }));
+  }, [enriched]);
+  const unitCodeNames = React.useMemo(
+    () => Array.from(new Set(enriched.map((m) => (m.unitCode || m.subjectCode || "").toUpperCase()).filter(Boolean))).sort(),
     [enriched]
   );
   const paperNames = React.useMemo(
@@ -130,13 +143,33 @@ export function MistakeBankView({
     return Array.from(map.entries()).map(([key, v]) => ({ key, label: v.label, count: v.count }));
   }, [enriched]);
 
-  const subjectOptions: DropdownOption[] = React.useMemo(
-    () => [
-      { value: "ALL", label: `All Subjects (${subjectNames.length})` },
-      ...subjectNames.map((s) => ({ value: s, label: s })),
-    ],
-    [subjectNames]
-  );
+  const subjectOptions: DropdownOption[] = React.useMemo(() => {
+    const opts: DropdownOption[] = [
+      { value: "ALL", label: `All Subjects (${subjectUnitTree.length})` },
+    ];
+    for (const { subject, units } of subjectUnitTree) {
+      const subCount = enriched.filter((m) => m.subjectCode.toUpperCase() === subject).length;
+      opts.push({
+        value: `SUBJECT:${subject}`,
+        label: subject,
+        isGroup: true,
+        depth: 0,
+        badge: subCount > 0 ? String(subCount) : undefined,
+      });
+      for (const u of units) {
+        const uCount = enriched.filter(
+          (m) => m.subjectCode.toUpperCase() === subject && (m.unitCode || m.subjectCode).toUpperCase() === u
+        ).length;
+        opts.push({
+          value: `UNIT:${u}`,
+          label: u,
+          depth: 1,
+          badge: uCount > 0 ? String(uCount) : undefined,
+        });
+      }
+    }
+    return opts;
+  }, [subjectUnitTree, enriched]);
   const paperOptions: DropdownOption[] = React.useMemo(
     () => [
       { value: "ALL", label: `All Papers (${paperNames.length})` },
@@ -145,15 +178,21 @@ export function MistakeBankView({
     [paperNames]
   );
   const unitOptions: DropdownOption[] = React.useMemo(() => {
-    const activeSubjects = new Set(
-      subjectFilter !== "ALL"
-        ? [subjectFilter.toUpperCase()]
-        : subjectNames.map((s) => s.toUpperCase())
-    );
+    let activeUnitCodes: Set<string>;
+    if (subjectFilter.startsWith("UNIT:")) {
+      activeUnitCodes = new Set([subjectFilter.slice(5).toUpperCase()]);
+    } else if (subjectFilter.startsWith("SUBJECT:")) {
+      const s = subjectFilter.slice(8).toUpperCase();
+      const entry = subjectUnitTree.find((x) => x.subject === s);
+      activeUnitCodes = new Set(entry ? entry.units : []);
+    } else {
+      activeUnitCodes = new Set(unitCodeNames);
+    }
+
     const relevantChapters = syllabusTree.filter(
-      (ch) => activeSubjects.size === 0 || activeSubjects.has(ch.subjectCode.toUpperCase())
+      (ch) => activeUnitCodes.size === 0 || activeUnitCodes.has(ch.subjectCode.toUpperCase())
     );
-    const multiSubject = new Set(relevantChapters.map((c) => c.subjectCode)).size > 1;
+    const multiUnit = new Set(relevantChapters.map((c) => c.subjectCode)).size > 1;
 
     const opts: DropdownOption[] = [
       {
@@ -163,14 +202,14 @@ export function MistakeBankView({
     ];
 
     const coveredUnits = new Set<string>();
-    const matchesSubFilter = (m: TrackedMistake, subCode: string) =>
-      m.subjectCode.toUpperCase() === subCode.toUpperCase();
+    const matchesUnitCode = (m: TrackedMistake, uCode: string) =>
+      (m.unitCode || m.subjectCode || "").toUpperCase() === uCode.toUpperCase();
 
     for (const ch of relevantChapters) {
       const subTitleSet = new Set(ch.subsections.map((s) => s.title));
       const chapterMistakes = enriched.filter(
         (m) =>
-          matchesSubFilter(m, ch.subjectCode) &&
+          matchesUnitCode(m, ch.subjectCode) &&
           (m.unitTitle === ch.chapterLabel ||
             subTitleSet.has(m.unitTitle) ||
             m.unitTitle.startsWith(`${ch.chapterNumber}.`))
@@ -179,7 +218,7 @@ export function MistakeBankView({
 
       opts.push({
         value: `CHAPTER:${ch.subjectCode}:${ch.chapterNumber}`,
-        label: multiSubject ? `[${ch.subjectCode}] ${ch.chapterLabel}` : ch.chapterLabel,
+        label: multiUnit ? `[${ch.subjectCode}] ${ch.chapterLabel}` : ch.chapterLabel,
         isGroup: true,
         depth: 0,
         badge: chapterMistakes.length > 0 ? String(chapterMistakes.length) : undefined,
@@ -188,7 +227,7 @@ export function MistakeBankView({
       for (const sub of ch.subsections) {
         coveredUnits.add(sub.title);
         const subCount = enriched.filter(
-          (m) => matchesSubFilter(m, ch.subjectCode) && m.unitTitle === sub.title
+          (m) => matchesUnitCode(m, ch.subjectCode) && m.unitTitle === sub.title
         ).length;
         opts.push({
           value: sub.title,
@@ -213,7 +252,7 @@ export function MistakeBankView({
     }
 
     return opts;
-  }, [syllabusTree, subjectFilter, subjectNames, unitNames, enriched]);
+  }, [syllabusTree, subjectFilter, subjectUnitTree, unitCodeNames, unitNames, enriched]);
   const categoryOptions: DropdownOption[] = React.useMemo(
     () => [
       { value: "ALL", label: `All Mistake Types (${categoryList.length})` },
@@ -242,17 +281,27 @@ export function MistakeBankView({
   const q = (localSearch || searchQuery).trim().toLowerCase();
   const filtered = React.useMemo(() => {
     const list = enriched.filter((m) => {
-      if (subjectFilter !== "ALL" && m.subjectCode !== subjectFilter) return false;
+      if (subjectFilter !== "ALL") {
+        if (subjectFilter.startsWith("UNIT:")) {
+          const u = subjectFilter.slice(5).toUpperCase();
+          if ((m.unitCode || m.subjectCode || "").toUpperCase() !== u) return false;
+        } else if (subjectFilter.startsWith("SUBJECT:")) {
+          const s = subjectFilter.slice(8).toUpperCase();
+          if (m.subjectCode.toUpperCase() !== s) return false;
+        } else if (m.subjectCode !== subjectFilter) {
+          return false;
+        }
+      }
       if (paperFilter !== "ALL" && m.paperTitle !== paperFilter) return false;
       if (unitFilter !== "ALL") {
         if (unitFilter.startsWith("CHAPTER:")) {
-          const [, subCode, chNum] = unitFilter.split(":");
+          const [, uCode, chNum] = unitFilter.split(":");
           const ch = syllabusTree.find(
-            (c) => c.subjectCode === subCode && c.chapterNumber === chNum
+            (c) => c.subjectCode === uCode && c.chapterNumber === chNum
           );
           const subTitles = new Set(ch?.subsections.map((s) => s.title) || []);
           const belongs =
-            m.subjectCode.toUpperCase() === subCode &&
+            (m.unitCode || m.subjectCode || "").toUpperCase() === uCode &&
             (m.unitTitle === ch?.chapterLabel ||
               subTitles.has(m.unitTitle) ||
               m.unitTitle.startsWith(`${chNum}.`));
@@ -699,6 +748,7 @@ export function MistakeBankView({
           <div className="min-w-[210px]">
             <RoundedDropdown
               isDark={isDark}
+              alignRight
               options={unitOptions}
               value={unitFilter}
               onChange={setUnitFilter}
@@ -750,7 +800,7 @@ export function MistakeBankView({
               </span>
             )}
             {subjectFilter !== "ALL" && (
-              <FilterChip label={subjectFilter} onClear={() => setSubjectFilter("ALL")} isDark={isDark} />
+              <FilterChip label={subjectFilter.replace(/^(SUBJECT|UNIT):/, "")} onClear={() => setSubjectFilter("ALL")} isDark={isDark} />
             )}
             {paperFilter !== "ALL" && (
               <FilterChip label={truncate(paperFilter, 24)} onClear={() => setPaperFilter("ALL")} isDark={isDark} />

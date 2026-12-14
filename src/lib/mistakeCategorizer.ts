@@ -35,6 +35,7 @@ export interface TrackedMistake {
   category: MistakeCategory;
   categoryLabel: string;
   subjectCode: string;
+  unitCode?: string;
   studentName: string;
   candidateNumber?: string | null;
   paperTitle: string;

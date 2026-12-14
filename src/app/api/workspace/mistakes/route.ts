@@ -175,7 +175,7 @@ export async function GET() {
 
     await ensureResolutionsTable();
 
-    const [rows, resResult, syllabusMaps] = await Promise.all([
+    const [rows, subUnitsRes, paperUnitsRes, resResult, syllabusMaps] = await Promise.all([
       withDbRetry(() =>
         db
           .select()
@@ -184,10 +184,31 @@ export async function GET() {
           .orderBy(asc(individualSubmissions.created_at))
       ),
       db.execute(
+        sql`SELECT id, unit_code FROM individual_submissions WHERE user_id = ${verified.sub}`
+      ).catch(() => ({ rows: [] })),
+      (platformSql`SELECT id, subject_code, unit_code FROM exam_papers` as unknown as Promise<
+        Array<{ id: string; subject_code: string | null; unit_code: string | null }>
+      >).catch(() => []),
+      db.execute(
         sql`SELECT mistake_key, resolved FROM individual_mistake_resolutions WHERE user_id = ${verified.sub}`
       ),
       loadPlatformSyllabusMaps(),
     ]);
+
+    const subUnitMap = new Map<string, string>();
+    const subUnitRows = ((subUnitsRes as unknown as { rows?: Array<Record<string, unknown>> })?.rows || []) as Array<
+      Record<string, unknown>
+    >;
+    for (const r of subUnitRows) {
+      if (r.id && r.unit_code) subUnitMap.set(String(r.id), String(r.unit_code).trim().toUpperCase());
+    }
+    const paperMetaMap = new Map<string, { subjectCode: string; unitCode: string }>();
+    for (const p of Array.isArray(paperUnitsRes) ? paperUnitsRes : []) {
+      paperMetaMap.set(String(p.id), {
+        subjectCode: String(p.subject_code || "").trim().toUpperCase(),
+        unitCode: String(p.unit_code || "").trim().toUpperCase(),
+      });
+    }
 
     const resolvedKeys = new Set<string>();
     const resRows = ((resResult as unknown as { rows?: Array<Record<string, unknown>> })?.rows || []) as Array<
@@ -207,7 +228,18 @@ export async function GET() {
 
       const paperTitle = String(rep.paper_title || row.paper_title || "Assessment");
       const assignmentType = String(row.mode || "pastpaper").toLowerCase();
-      const subjectCode = String(rep.paper_code || rep.subject_code || row.subject_code || "WST01");
+      const paperMeta = paperMetaMap.get(String(row.paper_id));
+      const subjectCode = String(
+        row.subject_code || paperMeta?.subjectCode || rep.subject_code || "YMA01"
+      ).trim().toUpperCase();
+      const unitCode = String(
+        subUnitMap.get(String(row.id)) ||
+          paperMeta?.unitCode ||
+          rep.unit_code ||
+          (rep.paper_code && String(rep.paper_code).toUpperCase() !== subjectCode ? rep.paper_code : "") ||
+          String(row.paper_id || "").match(/^([A-Z]{3}\d{2})/i)?.[1] ||
+          subjectCode
+      ).trim().toUpperCase();
       const studentName = String(rep.student_name || "Me");
       const ts = row.created_at ? new Date(row.created_at).getTime() : Date.now();
       const detectedAt = row.created_at
@@ -231,7 +263,7 @@ export async function GET() {
         const rawUnitTitle = isAuto
           ? String(q.paper_info?.chapter_title || "General Topic")
           : String(q.chapter_title || "General Topic");
-        const unitTitle = resolveSyllabusTopicName(rawUnitTitle, subjectCode, syllabusMaps) || "General Topic";
+        const unitTitle = resolveSyllabusTopicName(rawUnitTitle, unitCode, syllabusMaps) || "General Topic";
 
         const parts: any[] = isAuto
           ? Array.isArray(q.grading?.parts_grading)
@@ -269,6 +301,7 @@ export async function GET() {
               category: cat.category,
               categoryLabel: cat.label,
               subjectCode,
+              unitCode,
               studentName,
               paperTitle,
               assignmentType,
@@ -317,6 +350,7 @@ export async function GET() {
             category: cat.category,
             categoryLabel: cat.label,
             subjectCode,
+            unitCode,
             studentName,
             paperTitle,
             assignmentType,
